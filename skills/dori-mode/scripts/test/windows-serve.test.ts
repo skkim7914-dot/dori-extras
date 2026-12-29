@@ -130,36 +130,80 @@ test.skipIf(process.platform !== "win32")("a killed supervisor is started again 
   expect({ repeats, repeatsFor, instances }).toEqual({ repeats: "PT1M", repeatsFor: "", instances: "IgnoreNew" });
 });
 
-test.skipIf(process.platform !== "win32")("a serve that outlived its task process is waited for, not doubled", async () => {
-  // Given a serve of this instance still running although its task's PowerShell was killed.
-  const root = mkdtempSync(join(tmpdir(), "dori-task-orphan-"));
+// A stand-in for the dori CLI that stays up: it connects to the test when it starts, and the connection closes when it dies.
+const heldServe = () => {
+  const root = mkdtempSync(join(tmpdir(), "dori-task-held-"));
   const state = join(root, "state");
   const cli = join(root, "cli.ts");
-  const starts = join(root, "starts.txt");
-  writeFileSync(cli, `import { appendFileSync } from "node:fs";
-    appendFileSync(${JSON.stringify(starts)}, process.pid + "\\n");
-    console.log("UP");
-    if (process.env.ORPHAN) await Bun.stdin.text();`);
+  const up: PromiseWithResolvers<void>[] = [Promise.withResolvers(), Promise.withResolvers()];
+  const down: PromiseWithResolvers<void>[] = [Promise.withResolvers(), Promise.withResolvers()];
+  const order: { end(): unknown }[] = [];
+  const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: {
+    open(socket) { up[order.push(socket) - 1]?.resolve(); },
+    close(socket) { down[order.indexOf(socket)]?.resolve(); },
+    data() {},
+  } });
+  writeFileSync(cli, `await Bun.connect({ hostname: "127.0.0.1", port: ${server.port}, socket: { data() {} } });`);
   taskArgv(process.execPath, cli, state);
-  const orphan = Bun.spawn([process.execPath, cli, "serve", "--log", join(state, "serve.log")], { env: { ...process.env, ORPHAN: "1" }, stdin: "pipe", stdout: "pipe" });
-  try {
-    await orphan.stdout.getReader().read();
-    // When the task starts its entry script again.
-    const task = Bun.spawn(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(state, "serve-task.ps1")], { env: process.env, stdin: "ignore", stdout: "pipe" });
-    const out = task.stdout.getReader();
-    const waiting = new TextDecoder().decode((await out.read()).value);
-    // Then it says which one it waits for and has started none,
-    expect(waiting).toContain(`task SERVE_ALREADY_RUNNING pid ${orphan.pid}; waiting for it to end`);
-    expect(readFileSync(starts, "utf8").trim().split("\n")).toEqual([String(orphan.pid)]);
-    // and starts its own once that one ends.
-    orphan.stdin.end();
-    expect(await task.exited).toBe(0);
-    expect(readFileSync(starts, "utf8").trim().split("\n")).toHaveLength(2);
-  } finally {
-    orphan.kill();
-    await orphan.exited;
-    rmSync(root, { recursive: true, force: true });
-  }
+  const children: Bun.Subprocess[] = [];
+  const started = (argv: string[]) => {
+    const child = Bun.spawn(argv, { env: process.env, stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+    children.push(child);
+    return child;
+  };
+  return {
+    up, down, order,
+    end: (n: number) => order[n]?.end(),
+    serve: () => started([process.execPath, cli, "serve", "--log", join(state, "serve.log")]),
+    // as the registered action runs it; an open stdin, since conhost --headless ends at once when its input is at its end
+    task: () => started(["conhost.exe", "--headless", "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(state, "serve-task.ps1")]),
+    log: () => readFileSync(join(state, "serve.log"), "utf8"),
+    async [Symbol.asyncDispose]() {
+      for (const child of children) child.kill();
+      await Promise.all(children.map((child) => child.exited));
+      await Promise.all(order.map((_, n) => down[n]?.promise));
+      server.stop(true);
+      rmSync(root, { recursive: true, force: true });
+    },
+  } as const;
+};
+
+test.skipIf(process.platform !== "win32")("a serve an earlier task left behind is ended before a new one starts", async () => {
+  // Given a serve of this instance that outlived its task.
+  await using held = heldServe();
+  const left = held.serve();
+  await held.up[0]?.promise;
+  // When the task starts again.
+  held.task();
+  // Then the old one ends, and the new one is up.
+  await held.down[0]?.promise;
+  await held.up[1]?.promise;
+  expect(held.log()).toContain(`task SERVE_LEFTOVER_ENDED pid ${left.pid}`);
+  expect(held.order).toHaveLength(2);
+});
+
+test.skipIf(process.platform !== "win32")("the task ends when its serve does, so that the next minute starts it again", async () => {
+  // Given a task that runs serve.
+  await using held = heldServe();
+  const task = held.task();
+  await held.up[0]?.promise;
+  // When serve ends by itself.
+  held.end(0);
+  // Then nothing keeps the task running.
+  await task.exited;
+  expect(held.order).toHaveLength(1);
+});
+
+test.skipIf(process.platform !== "win32")("serve ends with the task's console, without which it could start no herdr", async () => {
+  // Given a task that runs serve.
+  await using held = heldServe();
+  const task = held.task();
+  await held.up[0]?.promise;
+  // When its conhost is killed, which is all Stop-ScheduledTask does.
+  task.kill();
+  // Then serve does not live on.
+  await held.down[0]?.promise;
+  expect(held.order).toHaveLength(1);
 });
 
 test.skipIf(process.platform !== "win32")("review 2 registered action preserves quoted instance paths without inherited environment", async () => {
@@ -170,7 +214,8 @@ test.skipIf(process.platform !== "win32")("review 2 registered action preserves 
   const env = Object.fromEntries(Object.entries(Bun.env).filter(([name]) => !name.startsWith("DORI_")));
   // When its registered action executes under a clean logon-like environment.
   const child = Bun.spawn(["cmd", "/d", "/s", "/c", `"${action.execute} ${action.arguments}"`], {
-    env, stdout: "pipe", stderr: "pipe", windowsVerbatimArguments: true,
+    // an open stdin, as under the Task Scheduler: conhost --headless ends at once when its input is at its end
+    env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsVerbatimArguments: true,
   });
   const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   // Then the real child receives the selected instance and exact arguments.

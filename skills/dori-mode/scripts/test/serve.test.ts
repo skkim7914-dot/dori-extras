@@ -147,7 +147,7 @@ test("--install-task with --only or --log is refused, not registered without the
   expect(installTaskRefusal([], undefined)).toBeUndefined();
 });
 
-test("the logon task starts PowerShell with a hidden window", () => {
+test("the logon task runs in a console without a window, which nobody can close", () => {
   // Given an isolated state directory for the logon task.
   const root = mkdtempSync(join(tmpdir(), "dori-task-hidden-"));
   roots.push(root);
@@ -155,8 +155,9 @@ test("the logon task starts PowerShell with a hidden window", () => {
   const registration = taskArgv("bun", "cli.ts", root).at(-1)!;
   const action = registration.split("; ").find((part) => part.startsWith("$action = "))!;
   const encoded = action.match(/FromBase64String\('([^']+)'\)/)![1]!;
-  // Then the action's decoded argument hides the long-running PowerShell window.
-  expect(Buffer.from(encoded, "base64").toString("utf8")).toContain("-WindowStyle Hidden");
+  // Then the action starts PowerShell under a headless conhost.
+  expect(action).toContain("-Execute 'conhost.exe'");
+  expect(Buffer.from(encoded, "base64").toString("utf8")).toStartWith("--headless powershell.exe ");
 });
 
 test("on native Windows a hook naming dori runs this CLI with this Bun, the arguments as they are; elsewhere it runs as named", () => {

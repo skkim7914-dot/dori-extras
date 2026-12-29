@@ -105,8 +105,16 @@ export const installTaskRefusal = (only: readonly string[], log: string | undefi
 // Windows: a Task Scheduler entry that starts dori serve at the user's logon and again within a minute whenever it is not
 // running, in place of the systemd units and their Restart=. The scheduler's own restart setting is not used: it is
 // about a task that failed to start, not one whose process was killed. While the task runs, IgnoreNew drops each minute's
-// start. A serve whose task process alone was killed lives on with the task no longer running, so the entry script waits
-// for that serve to end before it starts one: two listeners would each answer the owner.
+// start.
+// conhost --headless: where Windows Terminal is the default terminal, a task's console opens as a visible window there,
+// -WindowStyle Hidden or not, and closing that window ends every loop (code 58, task result 0xC000013A: what the stops
+// of 2026-12-29 left behind). A headless console has no window. conhost reports 0 to the scheduler whatever the script's
+// exit code was.
+// Stop-ScheduledTask ends only conhost. A serve left without its console cannot start any console program (each exits 66
+// at once): herdr then lists nothing, so the log blames aoe (liveSessions throws its error then) and watch reports a live
+// lead as LEAD_DOWN (2026-12-29 16:32 KST).
+// So the entry script ends its serve when conhost goes, and ends one an earlier task left before it starts its own, which
+// also keeps two listeners from answering the owner.
 export const TASK_NAME = "Dori serve";
 export const taskArgv = (bun: string, cli: string, stateDir: string, name: string = TASK_NAME): string[] => {
   const state = resolve(stateDir);
@@ -118,19 +126,24 @@ $env:DORI_ENV_FILE = ${data(resolve(envFilePath()))}
 $env:DORI_STATE_DIR = ${data(state)}
 $doriArgv = @(${[bun, cli, "serve", "--log", join(state, "serve.log")].map(data).join(", ")})
 $doriRest = @($doriArgv | Select-Object -Skip 1)
-$running = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $doriArgv[0] -and $_.CommandLine -and $_.CommandLine.Contains($doriArgv[1]) -and $_.CommandLine.Contains(' serve ') -and $_.CommandLine.Contains($doriArgv[4]) })
-foreach ($serve in $running) {
-  $line = "$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss'))Z task SERVE_ALREADY_RUNNING pid $($serve.ProcessId); waiting for it to end"
-  [IO.File]::AppendAllText($doriArgv[4], $line + [Environment]::NewLine)
-  Write-Output $line
-  Wait-Process -Id $serve.ProcessId -ErrorAction SilentlyContinue
+$left = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $doriArgv[0] -and $_.CommandLine -and $_.CommandLine.Contains($doriArgv[1]) -and $_.CommandLine.Contains(' serve ') -and $_.CommandLine.Contains($doriArgv[4]) })
+foreach ($serve in $left) {
+  Stop-Process -Id $serve.ProcessId -Force
+  [IO.File]::AppendAllText($doriArgv[4], "$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss'))Z task SERVE_LEFTOVER_ENDED pid $($serve.ProcessId)" + [Environment]::NewLine)
 }
+$console = Get-Process -Id (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+[void][PowerShell]::Create().AddScript({
+  param($console, $script)
+  $console.WaitForExit()
+  Get-CimInstance Win32_Process -Filter "ParentProcessId=$script" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+}).AddArgument($console).AddArgument($PID).BeginInvoke()
 & $doriArgv[0] @doriRest
-exit $LASTEXITCODE
+# not exit: it would wait for the watcher above, which waits for a conhost that waits for this script
+[Environment]::Exit($LASTEXITCODE)
 `);
   const registration = [
     "$ErrorActionPreference = 'Stop'",
-    `$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ${data(`-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${entry}"`)}`,
+    `$action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ${data(`--headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${entry}"`)}`,
     // a logon trigger for this user only: an all-users trigger needs an elevated caller
     "$logon = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)",
     // no -RepetitionDuration: it repeats for as long as the task is registered

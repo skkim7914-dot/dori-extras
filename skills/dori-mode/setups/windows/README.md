@@ -52,9 +52,13 @@ For logon startup:
 dori serve --install-task
 ```
 
-This registers the limited-privilege task `Dori serve` with a logon trigger for the current user only (no elevation needed), a trigger that starts it again within a minute whenever it is not running, `ExecutionTimeLimit=PT0S` (no execution timeout), and battery power allowed both to start it and to keep it running. The task's PowerShell runs with a hidden window, so no console stays open after logon. Its generated entry point preserves the selected configuration, environment-file and state paths. Registering it again updates that task to the currently selected instance; a `dori serve` that is already running keeps running as it was started.
+This registers the limited-privilege task `Dori serve` with a logon trigger for the current user only (no elevation needed), a trigger that starts it again within a minute whenever it is not running, `ExecutionTimeLimit=PT0S` (no execution timeout), and battery power allowed both to start it and to keep it running. The task runs under `conhost.exe --headless`, so it has no window that could be closed by mistake (`-WindowStyle Hidden` is not enough: with Windows Terminal as the default terminal the task's window still opened there, and closing it ended every loop). Its generated entry point preserves the selected configuration, environment-file and state paths. Registering it again updates that task to the currently selected instance; a `dori serve` that is already running keeps running as it was started.
 
-When `dori serve` or its PowerShell is killed, the every-minute trigger brings it back. Only one runs at a time: a start while the task runs is dropped (`MultipleInstances=IgnoreNew`), and when only the task's PowerShell was killed and its `dori serve` lives on, the next start logs `task SERVE_ALREADY_RUNNING pid N; waiting for it to end` to `serve.log` and takes over when that one ends. `Stop-ScheduledTask` alone therefore stops it for a minute at most. To keep it stopped, and to start it again:
+When `dori serve` ends or is killed, the every-minute trigger brings it back. Only one runs at a time: a start while the task runs is dropped (`MultipleInstances=IgnoreNew`), and a `dori serve` that an earlier task left running is ended before the new one starts (`task SERVE_LEFTOVER_ENDED pid N` in `serve.log`).
+
+`dori serve` also ends when the task's `conhost.exe` does. Without that console Windows lets it start no console program (each exits 66 at once), so herdr would seem gone and a live lead would be reported as `LEAD_DOWN`. After a change to the task, check more than the listener: `dori lead` run from inside a task has to name the lead's pane, and `serve.log` must show no `aoe list failed`.
+
+The task's last result is always 0, so read `serve.log` for why it ended. `Stop-ScheduledTask` alone stops it for a minute at most. To keep it stopped, and to start it again:
 
 ```powershell
 Disable-ScheduledTask -TaskName 'Dori serve'; Stop-ScheduledTask -TaskName 'Dori serve'
