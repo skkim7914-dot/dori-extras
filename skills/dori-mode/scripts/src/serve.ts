@@ -102,7 +102,11 @@ export const fileLog = (file: string, clock: Clock): ((line: string) => void) =>
 export const installTaskRefusal = (only: readonly string[], log: string | undefined): string | undefined =>
   only.length || log ? "SERVE_TASK_REFUSED --install-task registers every loop with the default log; run it without --only and --log" : undefined;
 
-// Windows: a Task Scheduler entry that starts dori serve at the user's logon, in place of the systemd units
+// Windows: a Task Scheduler entry that starts dori serve at the user's logon and again within a minute whenever it is not
+// running, in place of the systemd units and their Restart=. The scheduler's own restart setting is not used: it is
+// about a task that failed to start, not one whose process was killed. While the task runs, IgnoreNew drops each minute's
+// start. A serve whose task process alone was killed lives on with the task no longer running, so the entry script waits
+// for that serve to end before it starts one: two listeners would each answer the owner.
 export const TASK_NAME = "Dori serve";
 export const taskArgv = (bun: string, cli: string, stateDir: string, name: string = TASK_NAME): string[] => {
   const state = resolve(stateDir);
@@ -114,6 +118,13 @@ $env:DORI_ENV_FILE = ${data(resolve(envFilePath()))}
 $env:DORI_STATE_DIR = ${data(state)}
 $doriArgv = @(${[bun, cli, "serve", "--log", join(state, "serve.log")].map(data).join(", ")})
 $doriRest = @($doriArgv | Select-Object -Skip 1)
+$running = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $doriArgv[0] -and $_.CommandLine -and $_.CommandLine.Contains($doriArgv[1]) -and $_.CommandLine.Contains(' serve ') -and $_.CommandLine.Contains($doriArgv[4]) })
+foreach ($serve in $running) {
+  $line = "$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss'))Z task SERVE_ALREADY_RUNNING pid $($serve.ProcessId); waiting for it to end"
+  [IO.File]::AppendAllText($doriArgv[4], $line + [Environment]::NewLine)
+  Write-Output $line
+  Wait-Process -Id $serve.ProcessId -ErrorAction SilentlyContinue
+}
 & $doriArgv[0] @doriRest
 exit $LASTEXITCODE
 `);
@@ -121,11 +132,13 @@ exit $LASTEXITCODE
     "$ErrorActionPreference = 'Stop'",
     `$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ${data(`-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${entry}"`)}`,
     // a logon trigger for this user only: an all-users trigger needs an elevated caller
-    "$trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)",
+    "$logon = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)",
+    // no -RepetitionDuration: it repeats for as long as the task is registered
+    "$everyMinute = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)",
     // keep supervising on a laptop that runs on battery
-    "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries",
+    "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew",
     "$settings.ExecutionTimeLimit = 'PT0S'",
-    `Register-ScheduledTask -TaskName ${data(name)} -Action $action -Trigger $trigger -Settings $settings -RunLevel Limited -Force | Out-Null`,
+    `Register-ScheduledTask -TaskName ${data(name)} -Action $action -Trigger $logon, $everyMinute -Settings $settings -RunLevel Limited -Force | Out-Null`,
   ].join("; ");
   return ["powershell", "-NoProfile", "-NonInteractive", "-Command", registration];
 };

@@ -153,7 +153,7 @@ const serveCommand: Command = async (context) => {
     if (refused) die(refused);
     const argv = taskArgv(process.execPath, cli, config.stateDir);
     const r = await run(argv);
-    console.log(r.code === 0 ? `SERVE_TASK_INSTALLED "${TASK_NAME}" at logon` : `SERVE_TASK_FAIL ${(r.err || r.out).slice(0, 200)}`);
+    console.log(r.code === 0 ? `SERVE_TASK_INSTALLED "${TASK_NAME}" at logon, and every minute while it is not running` : `SERVE_TASK_FAIL ${(r.err || r.out).slice(0, 200)}`);
     if (r.code !== 0) process.exitCode = 1;
     return;
   }

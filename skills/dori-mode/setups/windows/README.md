@@ -52,7 +52,14 @@ For logon startup:
 dori serve --install-task
 ```
 
-This registers the limited-privilege task `Dori serve` with a logon trigger for the current user only (no elevation needed), `ExecutionTimeLimit=PT0S` (no execution timeout), and battery power allowed both to start it and to keep it running. The task's PowerShell runs with a hidden window, so no console stays open after logon. Its generated entry point preserves the selected configuration, environment-file and state paths. Registering it again updates that task to the currently selected instance.
+This registers the limited-privilege task `Dori serve` with a logon trigger for the current user only (no elevation needed), a trigger that starts it again within a minute whenever it is not running, `ExecutionTimeLimit=PT0S` (no execution timeout), and battery power allowed both to start it and to keep it running. The task's PowerShell runs with a hidden window, so no console stays open after logon. Its generated entry point preserves the selected configuration, environment-file and state paths. Registering it again updates that task to the currently selected instance; a `dori serve` that is already running keeps running as it was started.
+
+When `dori serve` or its PowerShell is killed, the every-minute trigger brings it back. Only one runs at a time: a start while the task runs is dropped (`MultipleInstances=IgnoreNew`), and when only the task's PowerShell was killed and its `dori serve` lives on, the next start logs `task SERVE_ALREADY_RUNNING pid N; waiting for it to end` to `serve.log` and takes over when that one ends. `Stop-ScheduledTask` alone therefore stops it for a minute at most. To keep it stopped, and to start it again:
+
+```powershell
+Disable-ScheduledTask -TaskName 'Dori serve'; Stop-ScheduledTask -TaskName 'Dori serve'
+Enable-ScheduledTask -TaskName 'Dori serve'; Start-ScheduledTask -TaskName 'Dori serve'
+```
 
 Lane checkpoints (`dori checkpoint`) are refused on native Windows for now: the journal's durability flushes need handles Windows cannot flush, so the step is refused before anything is written. The cost-record lock that closing a lane takes works natively.
 

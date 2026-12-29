@@ -12,7 +12,8 @@ const USAGE_START = `dori <command> [options]
                                        Windows): watch, freshness, dead-panes, guard, state-git, inbound discord and the
                                        session watcher, each started again when it exits, every line stamped and tagged in
                                        --log (default <stateDir>/serve.log); --install-task registers it with the Windows
-                                       Task Scheduler to start at logon with no execution time limit
+                                       Task Scheduler to start at logon, and within a minute whenever it is not
+                                       running, with no execution time limit
   revive <lane key | pane> [--text T]  start the recorded omo session again (omo --session-id): in the pane whose agent is
                                        gone, or for an open lane whose pane is gone in a new pane that the record then names;
                                        wait for its prompt, type T; REVIVE_OK|REVIVE_FAIL; a live agent: REVIVE_ALREADY_RUNNING
