@@ -65,6 +65,22 @@ Lane checkpoints (`dori checkpoint`) are refused on native Windows for now: the 
 
 Hooks in `config.json` that name `dori` (for example `threadReply`) run this CLI with Bun directly on Windows, since Bun cannot start `dori.ps1`. `dori serve --install-task` refuses `--only` and `--log`: the task always runs every loop with the default log.
 
+## Voice notes
+
+`setup-asr.sh` and `transcribe.sh` of the [Discord setup](../discord-aoe/README.md) run under Git Bash. The setup installs release builds of ffmpeg and whisper.cpp (the CUDA build when `nvidia-smi` works, else the CPU one) and the large-v3 model, about 4 GB to download, into `%USERPROFILE%\.dori\asr`. Nothing is compiled, and audio is transcribed on this PC only.
+
+```powershell
+& "C:\Program Files\Git\bin\bash.exe" "$env:USERPROFILE/.dori/extras/skills/dori-mode/setups/discord-aoe/setup-asr.sh"
+```
+
+Windows starts no `.sh` file by itself, so the hook in `config.json` names Git's bash with its full path (a plain `bash` can be the WSL one):
+
+```json
+"transcribe": ["C:/Program Files/Git/bin/bash.exe", "C:/Users/you/.dori/extras/skills/dori-mode/setups/discord-aoe/transcribe.sh", "{file}"]
+```
+
+Check it with `dori transcribe some-note.ogg`, then restart `dori serve`: the listener reads its hooks when it starts. Audio of 5 minutes or more also needs a `python3` on PATH; speaker labels (`setup-diarize.sh`) are not set up for native Windows, so it comes out time-stamped without them.
+
 ## Manual Windows validation
 
 There are no automatic push or PR checks. From this repository, run the workflow by hand:

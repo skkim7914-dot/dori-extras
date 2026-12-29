@@ -4,6 +4,8 @@
 # through transcribe_long.py: repeat-loop repair and one "[hh:mm:ss] 화자N: ..." line per speaker turn.
 # Needs what setup-asr.sh installs: a static ffmpeg and whisper.cpp with a ggml model; speaker labels need
 # setup-diarize.sh (without it long audio comes out time-stamped, unlabeled).
+# python3 -X utf8: on native Windows its piped stdout is the ANSI code page (cp949 on a Korean PC), which dori reads as
+# broken text; -I ignores PYTHONUTF8.
 # A whisper-cli that dies in a CUDA error (on a unified-memory GPU such as GB10 the driver cannot get memory for its
 # context while page cache fills it; 2026-11-02 the owner's voice note failed so, exit 134) gets one more try after
 # dori gpu-room pushed cache out (TRANSCRIBE_CUDA_RETRY on stderr); a second failure fails with whisper-cli's code.
@@ -22,7 +24,7 @@ if [[ "$src" == http* ]]; then curl -fsSL -o "$tmp/in" "$src"; else cp "$src" "$
 secs=$(( ($(wc -c <"$tmp/a.wav") - 44) / 32000 ))
 if [ "$secs" -ge "${DORI_ASR_DIARIZE_MIN_SEC:-300}" ]; then
   DORI_ASR_LANG="$LANG_CODE" DORI_ASR_DIR="$D" \
-    python3 -I "$(dirname "${BASH_SOURCE[0]}")/transcribe_long.py" "$cli" "$D/models/$MODEL" "$tmp/a.wav"
+    python3 -X utf8 -I "$(dirname "${BASH_SOURCE[0]}")/transcribe_long.py" "$cli" "$D/models/$MODEL" "$tmp/a.wav"
   exit
 fi
 heard() { "$cli" -m "$D/models/$MODEL" -l "$LANG_CODE" -nt -np -f "$tmp/a.wav" >"$tmp/out" 2>"$tmp/err"; }
